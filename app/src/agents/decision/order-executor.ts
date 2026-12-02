@@ -3,6 +3,7 @@ import type { TradingState } from "../../core/state";
 import type { TradingDecision } from "./portfolio-manager";
 import type { RiskAssessment } from "./risk-manager";
 import { sql } from "../../core/database";
+import { placeTestnetOrder } from "../../exec/venue-testnet";
 
 // ============================================
 // Order Executor Agent
@@ -28,7 +29,7 @@ Your job is to:
 5. Track P&L`,
 };
 
-export type ExecutionMode = "test" | "paper" | "live";
+export type ExecutionMode = "test" | "paper" | "testnet" | "live";
 
 export interface OrderRequest {
   symbol: string;
@@ -79,6 +80,11 @@ export class OrderExecutor extends BaseAgent {
   ) {
     super({ ...DEFAULT_CONFIG, ...agentConfig });
     this.config = { ...DEFAULT_EXECUTOR_CONFIG, ...executorConfig };
+    // TRADING_MODE env drives the mode when the caller does not set one.
+    const envMode = process.env.TRADING_MODE as ExecutionMode | undefined;
+    if (envMode && !executorConfig.mode) {
+      this.config.mode = envMode;
+    }
   }
 
   async execute(state: TradingState): Promise<AgentResult> {
@@ -254,6 +260,48 @@ export class OrderExecutor extends BaseAgent {
     if (this.config.mode === "paper") {
       // Paper mode: Simulate with slippage
       return this.simulateExecution(order, currentPrice, orderId, timestamp, false);
+    }
+
+    if (this.config.mode === "testnet") {
+      // Testnet mode: real order flow on Hyperliquid testnet (fake funds).
+      // Long-only wall: short/cover are refused outright.
+      if (order.action === "short" || order.action === "cover") {
+        return {
+          orderId,
+          status: "rejected",
+          symbol: order.symbol,
+          action: order.action,
+          quantity: order.quantity,
+          filledQuantity: 0,
+          price: currentPrice,
+          avgPrice: 0,
+          commission: 0,
+          timestamp,
+          message: "testnet mode is long-only: short/cover refused",
+        };
+      }
+      const res = await placeTestnetOrder({
+        symbol: order.symbol,
+        side: order.action === "buy" ? "buy" : "sell",
+        quantity: order.quantity,
+        reduceOnly: order.action === "sell",
+      });
+      return {
+        orderId,
+        status: res.status === "filled" ? "filled" : res.status === "resting" ? "partial" : "rejected",
+        symbol: order.symbol,
+        action: order.action,
+        quantity: order.quantity,
+        filledQuantity: res.filledSz || 0,
+        price: res.avgPx || currentPrice,
+        avgPrice: res.avgPx || 0,
+        commission: 0,
+        timestamp,
+        message:
+          res.status === "filled"
+            ? `testnet fill oid=${res.oid}`
+            : `testnet: ${res.error || res.status}`,
+      };
     }
 
     // Live mode: Not implemented yet
@@ -595,6 +643,7 @@ export class OrderExecutor extends BaseAgent {
     const modeEmoji = {
       test: "🧪",
       paper: "📝",
+      testnet: "🌐",
       live: "💰",
     }[this.config.mode];
     lines.push(`${modeEmoji} **Mode**: ${this.config.mode.toUpperCase()}\n`);
