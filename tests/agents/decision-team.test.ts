@@ -12,7 +12,18 @@ import type { TradingState } from "../../app/src/core/state";
 
 // Mock database
 vi.mock("../../app/src/core/database", () => ({
-  sql: vi.fn().mockImplementation(() => Promise.resolve([{ id: "mock-id" }])),
+  sql: vi.fn().mockImplementation((strings: TemplateStringsArray) => {
+    const query = String(strings[0]);
+    // Realistic rows: the accounts query needs cash/total_value and positions
+    // are an empty book. A blanket [{id}] row produced NaN equity downstream.
+    if (query.includes("FROM accounts")) {
+      return Promise.resolve([{ cash: "100000", total_value: "100000" }]);
+    }
+    if (query.includes("FROM portfolio")) {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve([{ id: "mock-id" }]);
+  }),
 }));
 
 // Mock memory store
@@ -109,6 +120,22 @@ function createBearishState(): TradingState {
       type: "trade",
       symbols: ["XYZ"],
     }),
+    // Held position: a bearish signal with no position is a HOLD by design
+    // (determineAction: "Only SELL if we actually have a position").
+    portfolio: {
+      cash: 50000,
+      totalValue: 100000,
+      positions: [
+        {
+          symbol: "XYZ",
+          quantity: 100,
+          avgCost: 55,
+          currentPrice: 50,
+          marketValue: 5000,
+          unrealizedPnl: -500,
+        },
+      ],
+    },
     marketData: [
       {
         symbol: "XYZ",

@@ -131,7 +131,18 @@ const mockFundamentals = {
 
 // Mock database
 vi.mock("../../app/src/core/database", () => ({
-  sql: vi.fn().mockImplementation(() => Promise.resolve([{ id: "mock-id" }])),
+  sql: vi.fn().mockImplementation((strings: TemplateStringsArray) => {
+    const query = String(strings[0]);
+    // Realistic rows: the accounts query needs cash/total_value and positions
+    // are an empty book. A blanket [{id}] row produced NaN equity downstream.
+    if (query.includes("FROM accounts")) {
+      return Promise.resolve([{ cash: "100000", total_value: "100000" }]);
+    }
+    if (query.includes("FROM portfolio")) {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve([{ id: "mock-id" }]);
+  }),
 }));
 
 // Mock memory store
@@ -145,23 +156,25 @@ vi.mock("../../app/src/services/memory", () => ({
 // Mock market data tool
 vi.mock("../../app/src/tools/market-data", () => ({
   marketDataTool: {
-    getQuotes: vi.fn().mockResolvedValue(mockMarketData),
-    getOHLCV: vi.fn().mockResolvedValue(mockOHLCV),
-    getHistorical: vi.fn().mockResolvedValue(mockOHLCV),
+    // mockImplementation (not mockResolvedValue): the vi.mock factory is hoisted
+    // above the const declarations, so eager evaluation hits the TDZ.
+    getQuotes: vi.fn().mockImplementation(async () => mockMarketData),
+    getOHLCV: vi.fn().mockImplementation(async () => mockOHLCV),
+    getHistorical: vi.fn().mockImplementation(async () => mockOHLCV),
   },
 }));
 
 // Mock news tool
 vi.mock("../../app/src/tools/news", () => ({
   newsTool: {
-    getNewsForSymbols: vi.fn().mockResolvedValue(mockNews),
+    getNewsForSymbols: vi.fn().mockImplementation(async () => mockNews),
   },
 }));
 
 // Mock social tool
 vi.mock("../../app/src/tools/social", () => ({
   redditTool: {
-    getSymbolMentions: vi.fn().mockResolvedValue(mockSocial),
+    getSymbolMentions: vi.fn().mockImplementation(async () => mockSocial),
     fetchSubreddit: vi.fn().mockResolvedValue([]),
   },
 }));
@@ -274,8 +287,8 @@ vi.mock("../../app/src/tools/fundamentals", () => ({
       overallRating: "buy",
       summary: "Apple Inc. (AAPL) is a Consumer Electronics company. Valuation: FAIR (55/100). Quality: GOOD (65/100). Overall rating: BUY.",
     }),
-    getCompanyProfile: vi.fn().mockResolvedValue(mockFundamentals.profile),
-    getFinancialMetrics: vi.fn().mockResolvedValue(mockFundamentals.metrics),
+    getCompanyProfile: vi.fn().mockImplementation(async () => mockFundamentals.profile),
+    getFinancialMetrics: vi.fn().mockImplementation(async () => mockFundamentals.metrics),
     getRecommendationTrends: vi.fn().mockResolvedValue([]),
   },
 }));

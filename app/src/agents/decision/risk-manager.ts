@@ -156,9 +156,14 @@ export class RiskManager extends BaseAgent {
     const warnings: string[] = [];
     let riskScore = 0;
 
-    // Get current price
+    // Get current price (fail-closed: never size on an invented fallback price)
     const quote = marketData.find((m) => m.symbol === decision.symbol);
-    const currentPrice = quote?.price || decision.targetPrice || 100;
+    const currentPrice = quote?.price;
+    if (!currentPrice) {
+      throw new Error(
+        `No market price for ${decision.symbol} - refusing to size on a fallback price`
+      );
+    }
 
     // Calculate position sizing
     const { positionSizePercent, quantity, maxLossAmount } = this.calculatePositionSize(
@@ -266,6 +271,23 @@ export class RiskManager extends BaseAgent {
     portfolio: NonNullable<TradingState["portfolio"]>,
     currentPrice: number
   ): { positionSizePercent: number; quantity: number; maxLossAmount: number } {
+    // Exit actions (sell/cover) are sized by the position actually held, never
+    // by available cash: a fully invested portfolio must still be able to exit.
+    if (decision.action === "sell" || decision.action === "cover") {
+      const held = portfolio.positions.find((p) => p.symbol === decision.symbol);
+      const quantity = Math.max(0, held?.quantity ?? 0);
+      const dollarAmount = quantity * currentPrice;
+      const exitStopLossPercent = decision.stopLoss
+        ? Math.abs(currentPrice - decision.stopLoss) / currentPrice
+        : RISK_RULES.maxPositionLoss;
+      return {
+        positionSizePercent:
+          portfolio.totalValue > 0 ? (dollarAmount / portfolio.totalValue) * 100 : 0,
+        quantity,
+        maxLossAmount: dollarAmount * exitStopLossPercent,
+      };
+    }
+
     const availableCash = portfolio.cash;
     const totalValue = portfolio.totalValue;
 
@@ -294,7 +316,9 @@ export class RiskManager extends BaseAgent {
       (positionSizePercent / 100) * totalValue,
       availableCash * RISK_RULES.maxCashDeploy
     );
-    const quantity = Math.floor(dollarAmount / currentPrice);
+    // Fractional quantities: Math.floor(qty) is 0 for BTC-sized prices and made
+    // every sub-coin buy fail validation. Round DOWN to 8 decimals.
+    const quantity = Math.floor((dollarAmount / currentPrice) * 1e8) / 1e8;
 
     // Recalculate actual position size based on quantity
     const actualDollarAmount = quantity * currentPrice;

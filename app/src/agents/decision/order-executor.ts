@@ -126,9 +126,25 @@ export class OrderExecutor extends BaseAgent {
         // Create order request
         const orderRequest = this.createOrderRequest(decision, riskAssessment);
 
-        // Get current price
+        // Get current price (fail-closed: never fill on an invented fallback price)
         const quote = marketData.find((m) => m.symbol === decision.symbol);
-        const currentPrice = quote?.price || decision.targetPrice || 100;
+        const currentPrice = quote?.price;
+        if (!currentPrice) {
+          orders.push({
+            orderId: crypto.randomUUID(),
+            status: "rejected",
+            symbol: decision.symbol,
+            action: decision.action as "buy" | "sell" | "short" | "cover",
+            quantity: 0,
+            filledQuantity: 0,
+            price: 0,
+            avgPrice: 0,
+            commission: 0,
+            timestamp: new Date(),
+            message: "No market price - refusing to fill on a fallback price",
+          });
+          continue;
+        }
 
         // Execute order
         const result = await this.executeOrder(
@@ -194,7 +210,8 @@ export class OrderExecutor extends BaseAgent {
     return {
       symbol: decision.symbol,
       action: decision.action as "buy" | "sell" | "short" | "cover",
-      quantity: decision.quantity || riskAssessment?.adjustedQuantity || 10,
+      // Fail-closed: no quantity -> 0 -> rejected by validateOrder, never 10 units.
+      quantity: decision.quantity || riskAssessment?.adjustedQuantity || 0,
       orderType: "market", // Default to market orders for paper trading
       timeInForce: "day",
       stopLoss: decision.stopLoss || riskAssessment?.stopLossRecommended,

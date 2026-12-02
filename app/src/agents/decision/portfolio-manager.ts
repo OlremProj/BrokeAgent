@@ -154,11 +154,23 @@ export class PortfolioManager extends BaseAgent {
         WHERE quantity > 0
       `;
 
-      this.log(`Loaded portfolio: $${account?.cash || 100000} cash, ${positions.length} positions`);
+      // Fail-closed: no phantom equity. A missing or corrupt account row is an
+      // operational error, not a blank $100k slate to size on.
+      if (
+        !account ||
+        !Number.isFinite(Number(account.cash)) ||
+        !Number.isFinite(Number(account.total_value))
+      ) {
+        throw new Error(
+          "No valid paper account (accounts.mode='paper') - refusing invented equity"
+        );
+      }
+
+      this.log(`Loaded portfolio: $${account.cash} cash, ${positions.length} positions`);
 
       return {
-        cash: Number(account?.cash) || 100000,
-        totalValue: Number(account?.total_value) || 100000,
+        cash: Number(account.cash),
+        totalValue: Number(account.total_value),
         positions: positions.map(p => ({
           symbol: p.symbol,
           quantity: Number(p.quantity),
@@ -169,12 +181,10 @@ export class PortfolioManager extends BaseAgent {
         })),
       };
     } catch (error) {
-      this.log("Failed to load portfolio from database, using defaults");
-      return {
-        cash: 100000,
-        totalValue: 100000,
-        positions: [],
-      };
+      // Fail-closed: rethrow so the decision aborts instead of sizing on
+      // invented equity.
+      this.logError("Failed to load portfolio from database", error);
+      throw error;
     }
   }
 
