@@ -59,11 +59,12 @@ interface YahooAuth {
 
 let yahooAuth: YahooAuth | null = null;
 
-async function getYahooAuth(): Promise<YahooAuth | null> {
+async function getYahooAuth(force = false): Promise<YahooAuth | null> {
   // Return cached auth if still valid (expires after 1 hour)
-  if (yahooAuth && yahooAuth.expiresAt > Date.now()) {
+  if (!force && yahooAuth && yahooAuth.expiresAt > Date.now()) {
     return yahooAuth;
   }
+  yahooAuth = null;
 
   try {
     // First, get cookies from the main page
@@ -97,8 +98,16 @@ async function getYahooAuth(): Promise<YahooAuth | null> {
       return null;
     }
 
-    const crumb = await crumbResponse.text();
-    
+    const crumb = (await crumbResponse.text()).trim();
+
+    // A valid crumb is a short token. From the EU, fc.yahoo.com can redirect to
+    // the consent page and the "crumb" is then HTML — reject it instead of
+    // caching it for an hour.
+    if (!crumb || crumb.length > 30 || /[<>]/.test(crumb)) {
+      console.warn("[MarketData] Yahoo crumb looks invalid (consent page?)");
+      return null;
+    }
+
     yahooAuth = {
       cookie: cookies,
       crumb,
@@ -175,10 +184,23 @@ export class MarketDataTool {
         headers["Cookie"] = auth.cookie;
       }
 
-      const response = await fetch(url, { 
+      let response = await fetch(url, {
         headers,
         signal: AbortSignal.timeout(10000), // 10 second timeout
       });
+
+      // Auth can be invalidated server-side before our 1h TTL ("Invalid Crumb"):
+      // re-mint the crumb once and retry before falling back.
+      if (!response.ok && (response.status === 401 || response.status === 403)) {
+        const fresh = await getYahooAuth(true);
+        if (fresh) {
+          const retryUrl = `${this.baseUrl}/v7/finance/quote?symbols=${uncachedSymbols.join(",")}&crumb=${encodeURIComponent(fresh.crumb)}`;
+          response = await fetch(retryUrl, {
+            headers: { ...headers, Cookie: fresh.cookie },
+            signal: AbortSignal.timeout(10000),
+          });
+        }
+      }
 
       if (!response.ok) {
         // If auth failed, try alternate endpoint
@@ -350,9 +372,60 @@ export class MarketDataTool {
       return bars;
     } catch (error) {
       console.error("[MarketData] Failed to fetch historical data:", error);
-      // Return from database if available
+      // Fallback 1: Binance public klines (keyless) for crypto pairs
+      try {
+        const bars = await this.getHistoricalFromBinance(symbol, interval, range);
+        if (bars.length > 0) {
+          await this.storeHistorical(symbol, interval, bars);
+          return bars;
+        }
+      } catch (binanceError) {
+        console.warn("[MarketData] Binance fallback failed:", binanceError);
+      }
+      // Fallback 2: return from database if available
       return this.getHistoricalFromDb(symbol, interval);
     }
+  }
+
+  /**
+   * Fallback: Binance public klines (keyless) for crypto pairs like BTC-USD.
+   * Returns [] for non-crypto symbols (no Binance market).
+   */
+  private async getHistoricalFromBinance(
+    symbol: string,
+    interval: "1d" | "1wk" | "1mo",
+    range: "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y"
+  ): Promise<HistoricalBar[]> {
+    const binanceSymbol = this.toBinanceSymbol(symbol);
+    if (!binanceSymbol) return [];
+
+    const binanceInterval = interval === "1wk" ? "1w" : interval === "1mo" ? "1M" : "1d";
+    const limitByRange: Record<string, number> = {
+      "1mo": 31, "3mo": 92, "6mo": 183, "1y": 365, "2y": 730, "5y": 1000,
+    };
+    const limit = limitByRange[range] ?? 92;
+
+    const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${binanceInterval}&limit=${limit}`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) {
+      throw new Error(`Binance klines error: ${response.status}`);
+    }
+
+    const rows = (await response.json()) as unknown[][];
+    return rows.map((r) => ({
+      timestamp: new Date(Number(r[0])),
+      open: parseFloat(String(r[1])),
+      high: parseFloat(String(r[2])),
+      low: parseFloat(String(r[3])),
+      close: parseFloat(String(r[4])),
+      volume: parseFloat(String(r[5])),
+    }));
+  }
+
+  /** Map Yahoo-style crypto symbols (BTC-USD) to Binance pairs (BTCUSDT); null otherwise. */
+  private toBinanceSymbol(symbol: string): string | null {
+    const m = symbol.toUpperCase().match(/^([A-Z0-9]{2,10})-(USD|USDT)$/);
+    return m ? `${m[1]}USDT` : null;
   }
 
   // ============================================
