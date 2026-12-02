@@ -2657,9 +2657,11 @@ async function start() {
   const llmConfig = llmProvider.getConfig();
   console.log(`LLM Provider: ${llmConfig.provider}/${llmConfig.model}`);
 
-  // Start server
+  // Start server (localhost only: the API and WebSocket have no auth —
+  // never bind on all interfaces)
   const port = Number(process.env.PORT) || 3050;
-  app.listen(port);
+  const hostname = process.env.HOST || "127.0.0.1";
+  app.listen({ port, hostname });
 
   // Store reference for WebSocket broadcasting
   globalApp = app;
